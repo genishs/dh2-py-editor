@@ -48,6 +48,42 @@ jobs:
           python scripts/release_notes.py --tag "$TAG" --out "$RUNNER_TEMP/release_changes_check.md" \
             --no-compare-link "${args[@]}"
 
+      # 태그(릴리스 이름)와 코드의 __version__ 이 다르면 빌드 전에 멈춘다 — 다르면 창 제목·exe 버전
+      # 리소스가 릴리스 번호와 어긋난 채 배포되고 winget 에도 그대로 올라간다.
+      # 예외 기준은 위 README 가드와 같다: prerelease 수동 실행만 경고 후 진행 (winget 에 안 올라간다).
+      # 태그 push 와 prerelease 가 아닌 수동 실행은 `v` + __version__ 과 정확히 같아야 한다.
+      - name: Check tag matches __version__
+        shell: bash
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          ALLOW_MISMATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
+          PYTHONUTF8: '1'
+        run: |
+          # Windows 의 python print 는 CRLF 라 CR 을 지운다.
+          version="$(python -c 'from build_version_info import read_version; print(read_version())' | tr -d '\r')"
+          if [ "$TAG" = "v$version" ]; then
+            echo "태그 $TAG = __version__ $version"
+          elif [ "$ALLOW_MISMATCH" = "true" ]; then
+            echo "::warning title=버전 불일치::태그 $TAG 와 __version__ $version 이 다릅니다. prerelease 수동 실행이라 계속합니다."
+          else
+            echo "::error title=버전 불일치::태그 $TAG 와 horiedit_py/__init__.py 의 __version__ $version 이 다릅니다 (기대한 태그: v$version)."
+            exit 1
+          fi
+
+      # 빌드 전 시험. 실패하면 이 job 이 실패해 release·winget job 이 돌지 않는다.
+      # originalgame/ (원본 게임 파일, 저작권상 레포 제외) 이 필요한 시험은 skip 된다 (-rs 로 사유 출력).
+      # 런타임은 표준 라이브러리뿐이라 pytest 만 설치한다.
+      - name: Run tests
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+          # Tk 가 안 뜨면 화면 시험이 실패가 아니라 조용히 skip 되므로 먼저 확인한다.
+          python -c "import tkinter; r = tkinter.Tk(); print('Tk', r.tk.call('info', 'patchlevel'), r.winfo_screenwidth(), r.winfo_screenheight()); r.destroy()"
+          python -m pytest tests -v -rs
+
       - name: Install PyInstaller
         run: |
           python -m pip install --upgrade pip
@@ -132,10 +168,16 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path release | Out-Null
           Copy-Item dist/koukai2_editor.exe release/
+          # winget 전용 사본 — winget 설치와 직접 다운로드의 download_count 를 따로 세려고 이름만 다르게 올린다.
+          # 이름은 winget 매니페스트의 Commands(koukai2-editor)와 같아야 한다. winget 1.31 부터는 portable 을
+          # 받은 파일 이름 그대로 설치하므로(microsoft/winget-cli#6308), 다른 이름이면 설치 exe 이름이 바뀐다.
+          Copy-Item dist/koukai2_editor.exe release/koukai2-editor.exe
           Compress-Archive -Path dist/koukai2_editor.exe -DestinationPath release/koukai2_editor-windows.zip -Force
-          Get-ChildItem release -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
+          $lines = Get-ChildItem release -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-          } | Set-Content -Path release/SHA256SUMS.txt -Encoding ascii
+          }
+          # 줄끝은 LF — Set-Content 기본(CRLF)이면 리눅스의 sha256sum -c 가 파일 이름 끝의 CR 에 걸린다.
+          Set-Content -Path release/SHA256SUMS.txt -Value (($lines -join "`n") + "`n") -NoNewline -Encoding ascii
           Get-Content release/SHA256SUMS.txt
 
       - name: Upload artifact
@@ -208,6 +250,7 @@ jobs:
 
           **직접 내려받기** — 아래 `koukai2_editor-windows.zip` 을 받아 아무 폴더에나 압축을 풀면 `koukai2_editor.exe` 가 나옵니다.
           단일 `koukai2_editor.exe` 와 무결성 확인용 `SHA256SUMS.txt` 도 함께 올라와 있습니다.
+          `koukai2-editor.exe` 는 winget 이 받는 같은 파일의 사본이라 직접 받을 필요는 없습니다.
 
           ## 사용법
           프로그램을 게임 폴더에 복사할 필요는 없습니다.
@@ -237,6 +280,7 @@ jobs:
           files: |
             release/koukai2_editor-windows.zip
             release/koukai2_editor.exe
+            release/koukai2-editor.exe
             release/SHA256SUMS.txt
           body_path: release_body.md
           generate_release_notes: false
@@ -296,8 +340,9 @@ jobs:
         uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2 (main 2026-10-07)
         with:
           identifier: genishs.Koukai2Editor
-          # 릴리스 에셋 중 koukai2_editor.exe 만 (zip·SHA256SUMS.txt 제외)
-          installers-regex: 'koukai2_editor\.exe$'
+          # 릴리스 에셋 중 winget 전용 사본 koukai2-editor.exe(하이픈) 만.
+          # 직접 다운로드용 koukai2_editor.exe(밑줄)·zip·SHA256SUMS.txt 는 제외.
+          installers-regex: '^koukai2-editor\.exe$'
           version: ${{ steps.ver.outputs.version }}
           release-tag: ${{ steps.ver.outputs.tag }}
           token: ${{ secrets.WINGET_TOKEN }}
