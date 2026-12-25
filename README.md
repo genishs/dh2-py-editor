@@ -245,14 +245,14 @@ Get-FileHash .\koukai2_editor.exe -Algorithm SHA256
 
 ### 선박 탭
 
-내부 sub-Notebook 으로 [영웅 함대] / [함선 종류] 두 화면.
+내부 sub-Notebook 으로 [나의 함대] / [원래 함선 정보] 두 화면.
 
-**영웅 함대** (`hero_ship_edit` 대응) — 좌측 함대 목록 + 우측 13항목 폼.
+**나의 함대** (`hero_ship_edit` 대응) — 좌측 함대 목록 + 우측 13항목 폼.
 함선 종류 변경 시 Ship5.bform 비트 합성 + 모든 클램프 체인 자동 적용,
 cargo 자동 재계산.
 
-**함선 종류** (`org_ship_edit` 대응) — 좌측 25종 목록 + 우측 폼.
-한도 변경 시 그 종류를 사용 중인 모든 영웅 함대로 클램프 자동 전파.
+**원래 함선 정보** (`org_ship_edit` 대응) — 좌측 25종 목록 + 우측 폼.
+한도 변경 시 그 종류를 사용 중인 나의 함대의 모든 배에 클램프 자동 전파.
 이름 변경은 `state.ship_name` 캐시도 동기화.
 
 | 항목 | 설명 |
@@ -388,31 +388,49 @@ PyInstaller 설치 여부를 확인하고 안내한다.
 
 GitHub Actions (`.github/workflows/release.yml`) 가 `v*` 태그 push 시 또는
 `workflow_dispatch` 에서 버전을 입력해 실행 시 Windows 러너에서 빌드해
-GitHub Release 에 `.exe` 를 첨부한다.
+GitHub Release 에 `.zip`·`.exe`·`SHA256SUMS.txt` 를 첨부한다
+(`koukai2-editor.exe` 는 winget 이 받는 `koukai2_editor.exe` 의 사본).
+빌드 전에 태그와 `__version__` 이 같은지 확인하고 `tests/` 를 돌리며, 실패하면 릴리스하지 않는다.
 
 ---
 
 ## 디렉토리 구조
 
 ```
-koukai2_editor.py            GUI 진입점 (KOUKAI2.DAT 자동 탐지 → run())
+koukai2_editor.py            GUI 진입점 (KOUKAI2.DAT 자동 탐지 → run(), --remove-shortcuts)
 horiedit_py/
-    __init__.py
+    __init__.py              __version__
     common.py                EditorState, 구조체, 주소 상수, 정적 테이블
-    data/                    순수 함수형 데이터 액세스 레이어
+    shortcut.py              바탕화면 바로가기 만들기 / 찾아 지우기
+    data/                    데이터 액세스 레이어 (GUI 없음)
         __init__.py            select_slot, slot_is_used, slot_init
-        hero.py                load_hero / save_hero / hero_index_active
-        person.py              iter_persons / find_persons / load/save
-        ship.py                load/save_fleet_entry, ship4/5, ship_num
-        game.py                MAIN.EXE Ship4/5 ROM, 함선 record (analysis_G)
+        hero.py                주인공 능력치/자금
+        person.py              인물 검색/읽기/저장
+        ship.py                함대, Ship4/Ship5 (세이브 칸)
+        port.py                항구 상업치/공업치/공급 수치
+        game.py                MAIN.EXE Ship4/Ship5 ROM, 함선 record, 신조 내구도 상한
+        canal.py               운하 개통/원상복원 (WORLDMAP.LZW 패치)
+        ls11.py                LS11 압축 해제/압축
+        worldmap.py            WORLDMAP 대륙 파일 구조
     gui/                     Tkinter + ttk UI
         __init__.py
         app.py                 메인 윈도우, 탭 컨테이너, 상태바
-        slot_select.py         상단 슬롯 선택 라디오
-        hero_tab.py            주인공 능력치/자금 편집 (Full)
-        person_tab.py          인물 편집 (스텁)
-        ship_tab.py            선박 편집 (스텁)
-        settings_tab.py        게임 기본 설정 편집 (스텁)
+        layout.py              창 크기 대응 공용 도구 (스크롤, 창 크기, 줄바꿈)
+        widget_state.py        자식 위젯 일괄 활성/비활성
+        slot_select.py         상단 세이브 칸 선택(Combobox) + 정보 패널
+        hero_tab.py            [주인공] 탭
+        person_tab.py          [인물] 탭
+        ship_tab.py            [선박] 탭: 나의 함대 / 원래 함선 정보
+        port_tab.py            [항구] 탭: 상업치/공업치
+        port_supply_panel.py   [항구] 탭: 공급 수치
+        settings_tab.py        [게임 전체] 탭: 함선 기본 성능 / 함선 이름·모양
+        hull_cap_panel.py      [게임 전체] 탭: 신조 내구도 상한
+        canal_panel.py         [게임 전체] 탭: 운하
+        canal_logic.py         운하 화면의 표시/버튼 결정 (위젯 없음)
+        help_dialog.py         도움말 대화상자
+        shortcut_ui.py         바탕화면 바로가기 묻기/안내 창
+tests/                       시험 (python -m pytest tests)
+scripts/release_notes.py     README 버전 항목 → GitHub 릴리스 본문
 assets/
     icon.ico                 프로그램 아이콘 (Tk 창 + .exe 빌드, jws 제공)
     icon_source.png          원본 PNG (240x240)
@@ -424,8 +442,19 @@ analysis/                    원본 분석 노트
     analysis_E_*.md            lhull 재분석 (폐기)
     analysis_F_*.md            Ship4/Ship5 ROM 정정
     analysis_G_*.md            함선 record 구조 확정 (kogyo / lhull)
-.github/workflows/release.yml  태그/dispatch 시 .exe 빌드 → Release
+    analysis_H_*.md            선박 가격
+    analysis_I_*.md            항구 상업치/공업치
+    analysis_J_*.md            항구 공급 수치
+    analysis_K_*.md            동료 시스템
+    analysis_M_*.md            파티 배열
+    analysis_N_*.md            신조 내구도 상한
+    analysis_O_*.md            항해사 카탈로그
+    analysis_P_*.md            운하 / WORLDMAP
+.github/workflows/release.yml  태그/dispatch 시 시험 → .exe 빌드 → Release → winget 제출
 build.bat / build.ps1        로컬 빌드 스크립트
+build_version_info.py        .exe 버전 리소스 생성
+requirements.txt             빌드 의존성
+CODE_SIGNING_POLICY.md       코드 서명 정책
 LICENSE                      MIT
 ```
 
@@ -449,6 +478,14 @@ MIT License — 자세한 사항은 [`LICENSE`](LICENSE) 참조.
 ---
 
 ## 버전 히스토리
+
+### v0.4.27 (2026-12-25 — 배포 파일 정리)
+
+- **프로그램 사용법과 기능은 v0.4.26 과 같다** — 이번 버전은 배포 파일을 손봤다.
+- **winget 전용 파일 `koukai2-editor.exe` 추가** — `koukai2_editor.exe` 와 같은 파일의 사본으로,
+    winget 이 내려받는 데 쓴다. 직접 받을 때는 지금처럼 `.zip` 이나 `koukai2_editor.exe` 를 받으면 된다.
+    winget 설치·업데이트 명령과 설치되는 파일 이름은 그대로다.
+- **리눅스에서도 체크섬 확인** — `SHA256SUMS.txt` 의 줄바꿈을 LF 로 바꿔 `sha256sum -c` 로 확인할 수 있다.
 
 ### v0.4.26 (2026-11-18 — 창 크기 대응 UI · 게임 전체 탭 ([#22](https://github.com/genishs/dh2-py-editor/pull/22)))
 
