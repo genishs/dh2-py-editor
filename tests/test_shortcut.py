@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -25,6 +26,25 @@ WIN = os.name == "nt"
 NOTEPAD = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "notepad.exe"
 
 
+def _ansi_encodable(s: str) -> bool:
+    """WScript.Shell 은 시스템 ANSI 코드페이지 밖의 문자가 든 경로에는 .lnk 를 저장하지 못한다."""
+    if not WIN:
+        return True
+    try:
+        s.encode("mbcs")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+# 한글 Windows(cp949) 가 아닌 곳(GitHub 러너는 cp1252)에서는 .lnk 시험을 ASCII 이름으로 돌린다.
+KOREAN_LNK_PATHS = _ansi_encodable("대항해시대 바탕 화면")
+
+
+def _n(korean: str, ascii_name: str) -> str:
+    return korean if KOREAN_LNK_PATHS else ascii_name
+
+
 def _touch(p: Path) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"MZ")
@@ -32,6 +52,9 @@ def _touch(p: Path) -> Path:
 
 
 class PureLogicTests(unittest.TestCase):
+    def test_shortcut_name(self):
+        self.assertEqual(sc.SHORTCUT_NAME, "대항해시대 II 세이브 에디터.lnk")
+
     def test_is_our_exe(self):
         for t in (r"C:\x\koukai2_editor.exe", r"C:\x\KOUKAI2-EDITOR.EXE",
                   "D:/a b/koukai2-editor.exe", r"C:\한글 폴더\koukai2_editor.exe"):
@@ -140,12 +163,17 @@ class DesktopResolutionTests(unittest.TestCase):
 @unittest.skipUnless(WIN, "Windows 전용 (PowerShell WScript.Shell)")
 class LnkTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="dh2sc_"))
+        # resolve(): TEMP 가 8.3 짧은 이름(RUNNER~1 등)이면 .lnk 는 긴 이름을 돌려줘 비교가 어긋난다.
+        self.tmp = Path(tempfile.mkdtemp(prefix="dh2sc_")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.desktop = self.tmp / "바탕 화면"          # 한글+공백 경로
+        if not KOREAN_LNK_PATHS:
+            patcher = mock.patch.object(sc, "SHORTCUT_NAME", "dh2 save editor.lnk")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.desktop = self.tmp / _n("바탕 화면", "desk top")          # 한글+공백 경로
         self.desktop.mkdir()
         self.exe = _touch(self.tmp / "app dir" / "koukai2_editor.exe")
-        self.game = self.tmp / "game folder 한글"
+        self.game = self.tmp / _n("game folder 한글", "game folder")
         self.game.mkdir()
         self.lnk = self.desktop / sc.SHORTCUT_NAME
 
@@ -162,7 +190,7 @@ class LnkTests(unittest.TestCase):
         self.assertTrue(sc.same_path(info.target, self.exe), info.target)
         self.assertTrue(sc.same_path(info.working_dir, self.game), info.working_dir)   # 시작 위치 = 세이브 폴더
         self.assertEqual(info.icon.lower(), f"{self.exe},0".lower())                    # 아이콘 = 프로그램 exe
-        self.assertEqual(self.lnk.name, "대항해시대 II 세이브 에디터.lnk")
+        self.assertEqual(self.lnk.name, sc.SHORTCUT_NAME)
         self.assertIs(sc.classify(info, self.exe, self.game), State.CURRENT)
 
     def test_no_duplicate_when_current(self):
@@ -220,7 +248,7 @@ class LnkTests(unittest.TestCase):
         self.assertFalse(res.ok)
 
     def test_write_to_missing_desktop_fails_gracefully(self):
-        self.assertFalse(sc.write_link(self.tmp / "없는폴더" / sc.SHORTCUT_NAME, self.exe, self.game))
+        self.assertFalse(sc.write_link(self.tmp / _n("없는폴더", "missing") / sc.SHORTCUT_NAME, self.exe, self.game))
 
     def test_remove_only_ours(self):
         start = self.tmp / "Start Menu" / "Programs"
@@ -228,18 +256,18 @@ class LnkTests(unittest.TestCase):
         # 우리 것 3개: 기본 이름 / 이름 바꾼 것(하이픈 exe) / 시작 메뉴 하위 폴더
         hy_exe = _touch(self.tmp / "app dir" / "koukai2-editor.exe")
         sc.create_or_update(self.desktop, self.exe, self.game)
-        renamed = self.desktop / "내가 바꾼 이름.lnk"
+        renamed = self.desktop / _n("내가 바꾼 이름.lnk", "my renamed.lnk")
         self.assertTrue(sc.write_link(renamed, hy_exe, self.game))
-        in_start = start / "Sub" / "에디터.lnk"
+        in_start = start / "Sub" / _n("에디터.lnk", "editor.lnk")
         self.assertTrue(sc.write_link(in_start, self.exe, self.game))
         # 남아야 하는 것: 메모장 대상(같은 기본 이름은 다른 폴더에), 다른 이름·다른 대상, 깨진 .lnk, 일반 파일
         foreign_same_name = start / sc.SHORTCUT_NAME
         self.assertTrue(sc.write_link(foreign_same_name, NOTEPAD, self.game))
-        foreign_other = self.desktop / "메모장.lnk"
+        foreign_other = self.desktop / _n("메모장.lnk", "notepad.lnk")
         self.assertTrue(sc.write_link(foreign_other, NOTEPAD, self.game))
-        script_lnk = self.desktop / "python 으로 실행.lnk"
+        script_lnk = self.desktop / _n("python 으로 실행.lnk", "run with python.lnk")
         self.assertTrue(sc.write_link(script_lnk, Path(sys.executable), self.game))
-        broken = self.desktop / "깨짐.lnk"
+        broken = self.desktop / _n("깨짐.lnk", "broken.lnk")
         broken.write_text("not a shortcut", encoding="utf-8")
         plain = self.desktop / "memo.txt"
         plain.write_text("x", encoding="utf-8")
